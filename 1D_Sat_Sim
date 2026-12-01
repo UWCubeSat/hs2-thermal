@@ -1,1 +1,55 @@
+% 1D Heat equation
+
+L = 1; % [m]
+tf = 60*20; % [s]
+alpha = 1.11e-4;%k/rho/cp;
+dt = 0.1; % s
+dx = sqrt(2*alpha*dt)*2; % m
+dy = dx;
+x = 0:dx:L;
+y = 0:dy:L;
+t = 0:dt:tf; 
+
+% Boundary Conditions
+u0 = zeros(ceil(L/dy),ceil(L/dx));
+uh = 300;
+u = u0;
+u(floor(length(u)/2)-5:floor(length(u)/2)+5,floor(length(u)/2)-5:floor(length(u)/2)+5) = uh*5;
+%u(end,:) = uh;
+%u(1,:) = uh;
+
+fig = figure;
+plt = surf(x,y,u);
+%colormap winter
+%shading interp
+
+xlim([0,L])
+ylim([0,L])
+zlim([0,uh])
+%xlabel('Distance [m]')
+%ylabel('Temperature [K]')
+
+for i = 2:length(t)
+    u_old = u;
+    for j = 2:length(x)-1
+        for k = 2:length(y)-1
+            u(j,k) = (t(i)-t(i-1))*alpha*((u_old(j+1,k)-2*u_old(j,k)+u_old(j-1,k))/((x(j)-x(j-1))^2)+...
+                (u_old(j,k+1)-2*u_old(j,k)+u_old(j,k-1))/((y(k)-y(k-1))^2))+u_old(j,k);
+            %u(floor(length(u)/2)) = uh;
+        end
+    end
+    u(:,1) = u(:,2);
+    u(:,end)= u(:,end-1);
+    u(1,:) = u(2,:);
+    u(end,:) = u(end-1,:);
+    set(plt, 'XData', x, 'YData', y, 'ZData', u);
+    %view(0,90)
+    %pause(dt/20)
+    drawnow;
+end
+
+
+
+
+
 ##Rob Code :D
