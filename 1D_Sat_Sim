@@ -1,55 +1,140 @@
-% 1D Heat equation
+% satellite 1-D model
+% Assumptions:
+% 1-D
+% Steady-state
 
-L = 1; % [m]
-tf = 60*20; % [s]
-alpha = 1.11e-4;%k/rho/cp;
-dt = 0.1; % s
-dx = sqrt(2*alpha*dt)*2; % m
-dy = dx;
-x = 0:dx:L;
-y = 0:dy:L;
-t = 0:dt:tf; 
+% Physical Constants
+emiss = 0.06;
+absorb = 0.18;
+boltz = 5.67e-8;
+S = 1361; % solar flux [W/m2]
+T_inf = 2.7; % K
 
-% Boundary Conditions
-u0 = zeros(ceil(L/dy),ceil(L/dx));
-uh = 300;
-u = u0;
-u(floor(length(u)/2)-5:floor(length(u)/2)+5,floor(length(u)/2)-5:floor(length(u)/2)+5) = uh*5;
-%u(end,:) = uh;
-%u(1,:) = uh;
 
-fig = figure;
-plt = surf(x,y,u);
-%colormap winter
-%shading interp
+% Geometry setup
+n = 12; % number of nodes
+%num_elements = n-1;
+%L = 0.34050; % m (fill in with correct satellite length)
+phi = pi/6; % angle between normal of surface and radiation source
 
-xlim([0,L])
-ylim([0,L])
-zlim([0,uh])
-%xlabel('Distance [m]')
-%ylabel('Temperature [K]')
+% Element properties
+% Eventually, we should take in a .txt file with element information
+% including element length, conductivity, cross-sectional area, and
+% expected heat-load
 
-for i = 2:length(t)
-    u_old = u;
-    for j = 2:length(x)-1
-        for k = 2:length(y)-1
-            u(j,k) = (t(i)-t(i-1))*alpha*((u_old(j+1,k)-2*u_old(j,k)+u_old(j-1,k))/((x(j)-x(j-1))^2)+...
-                (u_old(j,k+1)-2*u_old(j,k)+u_old(j,k-1))/((y(k)-y(k-1))^2))+u_old(j,k);
-            %u(floor(length(u)/2)) = uh;
-        end
+% BEGIN AI DATA COLLECTION
+% --- 12-node HS-2 layout (N1 = -Z base ... N12 = +Z bulkhead) ---
+% Element lengths [m]. Sources: STR ICD Sec 2.6.1 (exact values);
+% PLACEHOLDER = filler so rod sections / 340 mm total add up - replace from CAD
+L_element = [0.05033   % E1  N1->N2  base plate -> battery     PLACEHOLDER
+    0.02611   % E2  N2->N3  battery pack + 4 mm nut  PLACEHOLDER
+    0.01124   % E3  N3->N4  BMS -> PDS standoff       STR ICD
+    0.01524   % E4  N4->N5  PDS -> MTA (Tie 2)        STR ICD
+    0.01124   % E5  N5->N6  MTA -> transceiver        STR ICD
+    0.05929   % E6  N6->N7  transceiver+splitter->CDH (84.26 rod section remainder)
+    0.01373   % E7  N7->N8  CDH -> payload PCB        STR ICD
+    0.03215   % E8  N8->N9  Tie 1 -> FOUND            PLACEHOLDER
+    0.03215   % E9  N9->N10 FOUND -> LOST             PLACEHOLDER
+    0.03215   % E10 N10->N11 LOST -> Sagitta          PLACEHOLDER
+    0.05637]; % E11 N11->N12 Sagitta -> bulkhead      PLACEHOLDER
+
+L_node = [L_element(1);
+    L_element(1:end-1)/2+L_element(2:end);
+    L_element(end)];
+
+x = [0; cumsum(L_element)]';   % node positions [m], replaces linspace
+n = numel(x);  num_elements = n - 1;  L = x(end);   % = 0.340 m
+
+% Node heat loads [W]. Source: Budgets-CDR "Power Draw" sheet
+%            N1  N2    N3    N4    N5    N6     N7    N8    N9    N10   N11   N12
+q_peak  = [  0   5.32  0.74  0.82  3.04  13.31  2.09  0.92  3.41  3.41  1.54  0 ]';
+q_exper = [  0   1.60  0.74  0.82  0.62   2.21  2.05  0.92  3.41  3.41  1.54  0 ]';
+% N2 heaters | N3 BMS 0.10 + 1/2 EPS loss | N4 PDS 0.18 + 1/2 EPS loss (split ASSUMED)
+% N5 torquers + ADCS PCB | N6 radio RX + TX | N7 OBC + CDH PCB | N8 payload PCB + GNSS
+% N9 FOUND | N10 LOST | N11 Sagitta. IMU (0.24 W, external bracket) not included.
+
+
+%x = linspace(0,L,n); % length along domain
+%L_element = diff(x)'; % m element length
+k_element = ones(num_elements,1)*167; % W/m^2/K element conductivity
+A_element = ones(num_elements,1)*(0.01^2-0.008^2)*4; % m^2 element cross-section area
+A_surf_element = ones(num_elements,1)*4*0.1.*L_element; % m^2 Surface area of elements
+h_rad_element = ones(num_elements,1); % W/m^2/K Thermal radiation conductivity 
+
+% Initialization
+%k_global_conduction = zeros(n); % W/m^2/K global conduction matrix
+%k_global = zeros(n); % W/m^2/K global heat transfer coefficient matrix
+T_global = zeros(n,1);
+T_inf_global = ones(n,1)*T_inf;
+q_gen_global = zeros(n,1);
+%q_global = zeros(n,1);
+%k_global_radiation = zeros(n,n); % W/m^2/K global radiation matrix
+
+
+% Construct heat generation array
+q_gen_global = q_peak;   % or q_exper
+
+% Initial guess for temperature iteration using lumped node
+T_guess = ((sum(q_gen_global)+emiss*boltz*sum(A_surf_element)*T_inf^4)/...
+    (emiss*boltz*sum(A_surf_element)))^0.25;
+T_guess = ones(n,1)*T_guess;
+
+err = 1;
+
+while err > 0.01
+    % populate the global thermal property matrix
+    % currently 1-D, will switch to simple 3-D grid
+    
+    k_global = zeros(n); % reinitialize
+    k_global_conduction = zeros(n);
+    k_global_radiation = zeros(n);
+
+    for i = 1:num_elements
+        Tm = 0.5*(T_guess(i)+T_guess(i+1));
+        h_rad_element_emiss(i) = emiss*boltz*(Tm^2+T_inf^2)*...
+            (Tm+T_inf);
+        h_rad_element_absorb(i) = absorb*boltz*(Tm^2+T_sun^2)*...
+            (Tm+T_sun);
+        k_global_conduction(i:i+1,i:i+1) = k_element(i)*A_element(i)/L_element(i)*[1,-1;-1,1]+...
+            k_global_conduction(i:i+1,i:i+1);
+        k_global_radiation(i:i+1,i:i+1) = h_rad_element(i)*A_surf_element(i)/2*[1,0;0,1]+...
+            k_global_radiation(i:i+1,i:i+1);
+        k_global(i:i+1,i:i+1) = k_global_conduction(i:i+1,i:i+1) + ...
+            k_global_radiation(i:i+1,i:i+1);
     end
-    u(:,1) = u(:,2);
-    u(:,end)= u(:,end-1);
-    u(1,:) = u(2,:);
-    u(end,:) = u(end-1,:);
-    set(plt, 'XData', x, 'YData', y, 'ZData', u);
-    %view(0,90)
-    %pause(dt/20)
-    drawnow;
+    
+    Asun = 0.1*L_node;
+    q_sun = absorb*S*Asun*cos(phi);
+    
+    q_global = q_gen_global + k_global_radiation*T_inf_global+q_sun;
+    %{ Apply Boundary Conditions
+    %k_global(1:2,1:2) = [0,0;0,0]; % Insulated at first node
+    %k_global(end-1:end,end-1:end) = [0,0;0,0]; % Insulated at last node
+    
+    
+    T_global = k_global\q_global;
+    err = max(abs(T_global-T_guess));
+
+    T_guess = T_guess+0.25*(T_global-T_guess);
 end
 
+figure(1)
+plot(x,T_global)
 
+%{
+% Boundary Conditions
+T0 = T(1)* 298;
+for i = 2:length(t)
+    T(i,1) = T(i,2);
+    for j = 2:length(x)-1
+        qrad(i,j) = SA(j)*emiss*boltz*(T(i-1,j)^4-T_inf^4);
+        qgen(i,j) = CA(j)*(x(j+1)-x(j-1))/2*qgen_spec;
+        dTdx(i,j) = 4*k*(T(i-1,j+1)-2*T(i-1,j)+T(i-1,j-1))/(x(j+1)-x(j-1))^2;
+        dTdt(i,j) = 1./(cp*rho*CA)*(dTdx(i-1,j) + qgen(i-1,j) + qrad(i-1,j));
+        T(i,j) = dTdt(i,j)*(t(i)-t(i-1));
+    end
+    T(i,end) = T(i,end-1);
+end
 
+%}
 
-
-##Rob Code :D
